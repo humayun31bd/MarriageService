@@ -1,8 +1,8 @@
 "use server";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { mkdir, writeFile, unlink } from "node:fs/promises";
-import path from "node:path";
+import { storeUpload, removeFile, syncMainPhoto } from "@/lib/photos";
+import { recomputeSoon } from "@/lib/matching";
 import { z } from "zod";
 import { q, one, audit, mediaCenterId, pool } from "@/lib/db";
 import { createSession, destroySession, checkPassword, hashPassword, requireStaff, requireMember, isStaff } from "@/lib/auth";
@@ -133,20 +133,10 @@ function readProfile(f: FormData) {
 
 const COLS = ["full_name", "gender", "dob", "height_cm", "marital_status", "religion", "district", "country", "education", "profession", "income_range", "family_type", "father_occupation", "siblings", "about", "partner_expectation", "posted_by", "contact_phone", "contact_email"] as const;
 
+
 async function savePhoto(code: string, file: File | null) {
   if (!file || file.size === 0) return null;
-  if (file.size > 5 * 1024 * 1024) throw new Error("Photo must be under 5 MB.");
-  const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[file.type];
-  if (!ext) throw new Error("Photo must be JPEG, PNG or WebP.");
-  const dir = path.resolve(process.env.STORAGE_DIR || "./storage", "photos");
-  await mkdir(dir, { recursive: true });
-  const key = `${code}-${Date.now()}.${ext}`;
-  await writeFile(path.join(dir, key), Buffer.from(await file.arrayBuffer()));
-  return key;
-}
-
-async function removePhoto(key: string | null) {
-  if (key) await unlink(path.resolve(process.env.STORAGE_DIR || "./storage", "photos", key)).catch(() => {});
+  return storeUpload(code, file);
 }
 
 /* ---------- member registration ---------- */
@@ -193,10 +183,14 @@ export async function memberUpdateAction(_: FormState, f: FormData): Promise<For
   if (!cur) return { error: "Profile not found." };
   const p = readProfile(f);
   if (!p.success) return { error: p.error.issues[0].message };
-  let photo = cur.photo_key;
+  const photo = cur.photo_key;
   try {
     const k = await savePhoto(cur.code, f.get("photo") as File | null);
-    if (k) { await removePhoto(photo); photo = k; }
+    if (k) {
+      const n = Number((await one<{ c: string }>("select count(*) c from profile_photos where profile_id=$1 and status <> 'rejected'", [cur.id]))!.c);
+      if (n >= 6) { await removeFile(k); return { error: "You already have 6 photos. Remove one on the Photos page first." }; }
+      await q("insert into profile_photos(profile_id, storage_key, is_main) values ($1,$2,$3)", [cur.id, k, n === 0]);
+    }
   } catch (e) { return { error: (e as Error).message }; }
   // Material edits after verification go back to staff review.
   const status = cur.status === "verified" ? "pending" : cur.status;
@@ -229,20 +223,29 @@ export async function adminSaveProfileAction(_: FormState, f: FormData): Promise
   const status = str(f, "status") || "pending";
   const featured = f.get("featured") === "on";
   const code = id ? (await one<{ code: string }>("select code from profiles where id=$1", [id]))!.code : newCode();
-  let photo: string | null = id ? (await one<{ photo_key: string | null }>("select photo_key from profiles where id=$1", [id]))!.photo_key : null;
+  let newKey: string | null = null;
   try {
-    const k = await savePhoto(code, f.get("photo") as File | null);
-    if (k) { await removePhoto(photo); photo = k; }
-    if (f.get("remove_photo") === "on") { await removePhoto(photo); photo = null; }
+    newKey = await savePhoto(code, f.get("photo") as File | null);
   } catch (e) { return { error: (e as Error).message }; }
+  const photo: string | null = id ? (await one<{ photo_key: string | null }>("select photo_key from profiles where id=$1", [id]))!.photo_key : null;
   const vals = COLS.map((c) => p.data[c]);
   if (id) {
     await q(`update profiles set ${COLS.map((c, i) => `${c}=$${i + 1}`).join(",")}, status=$${COLS.length + 1}, featured=$${COLS.length + 2}, photo_key=$${COLS.length + 3}, updated_at=now() where id=$${COLS.length + 4}`,
       [...vals, status, featured, photo, id]);
     await audit(s.uid, "update", "profile", code, { status });
+    if (f.get("remove_photo") === "on") {
+      const gone = await q<{ storage_key: string; watermarked_key: string | null }>("delete from profile_photos where profile_id=$1 and is_main returning storage_key, watermarked_key", [id]);
+      for (const g of gone) { await removeFile(g.storage_key); await removeFile(g.watermarked_key); }
+    }
+    if (newKey) {
+      await q("update profile_photos set is_main=false where profile_id=$1", [id]);
+      await q("insert into profile_photos(profile_id, storage_key, is_main, status) values ($1,$2,true,'approved')", [id, newKey]);
+    }
+    await syncMainPhoto(id);
   } else {
-    await q(`insert into profiles(media_center_id, code, status, featured, photo_key, ${COLS.join(",")}) values ($1,$2,$3,$4,$5,${COLS.map((_, i) => `$${i + 6}`).join(",")})`,
-      [await mediaCenterId(), code, status, featured, photo, ...vals]);
+    const pid = (await one<{ id: number }>(`insert into profiles(media_center_id, code, status, featured, photo_key, ${COLS.join(",")}) values ($1,$2,$3,$4,$5,${COLS.map((_, i) => `$${i + 6}`).join(",")})`,
+      [await mediaCenterId(), code, status, featured, newKey, ...vals]))!.id;
+    if (newKey) await q("insert into profile_photos(profile_id, storage_key, is_main, status) values ($1,$2,true,'approved')", [pid, newKey]);
     await audit(s.uid, "create", "profile", code);
   }
   revalidatePath("/admin/profiles");
@@ -254,6 +257,7 @@ export async function adminSetStatusAction(f: FormData) {
   const id = parseInt(str(f, "id")), status = str(f, "status");
   await q("update profiles set status=$1, updated_at=now() where id=$2", [status, id]);
   await audit(s.uid, "set_status", "profile", id, { status });
+  recomputeSoon();
   revalidatePath("/admin/profiles");
   revalidatePath("/admin");
 }
@@ -261,8 +265,12 @@ export async function adminSetStatusAction(f: FormData) {
 export async function adminDeleteProfileAction(f: FormData) {
   const s = await requireStaff();
   const id = parseInt(str(f, "id"));
+  const photos = await q<{ storage_key: string; watermarked_key: string | null }>("select storage_key, watermarked_key from profile_photos where profile_id=$1", [id]);
   const r = await one<{ code: string; photo_key: string | null }>("delete from profiles where id=$1 returning code, photo_key", [id]);
-  if (r) { await removePhoto(r.photo_key); await audit(s.uid, "delete", "profile", r.code); }
+  if (r) {
+    for (const ph of photos) { await removeFile(ph.storage_key); await removeFile(ph.watermarked_key); }
+    await audit(s.uid, "delete", "profile", r.code);
+  }
   redirect("/admin/profiles");
 }
 

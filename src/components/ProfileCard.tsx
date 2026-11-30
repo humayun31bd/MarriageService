@@ -4,7 +4,7 @@ import type { makeT } from "@/lib/i18n";
 
 type T = ReturnType<typeof makeT>;
 
-export function Avatar({ p, showPhoto, className = "" }: { p: Pick<ProfileRow, "gender" | "photo_key" | "code">; showPhoto: boolean; className?: string }) {
+export function Avatar({ p, showPhoto, className = "" }: { p: { gender: string; photo_key: string | null; code: string }; showPhoto: boolean; className?: string }) {
   if (showPhoto && p.photo_key) {
     // eslint-disable-next-line @next/next/no-img-element
     return <img src={`/api/photos/${p.code}`} alt="Profile photo" className={`object-cover ${className}`} />;
