@@ -7,21 +7,87 @@ import { z } from "zod";
 import { q, one, audit, mediaCenterId, pool } from "@/lib/db";
 import { createSession, destroySession, checkPassword, hashPassword, requireStaff, requireMember, isStaff } from "@/lib/auth";
 import { newCode } from "@/lib/profiles";
+import { normalizePhone, sendSms, rateLimit } from "@/lib/sms";
+import { clientIp } from "@/lib/ip";
+import { randomInt } from "node:crypto";
+import { hash as argonHash, verify as argonVerify } from "@node-rs/argon2";
 
-export type FormState = { error?: string; ok?: string } | undefined;
+export type FormState = { error?: string; ok?: string; step?: string; phone?: string } | undefined;
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const opt = (f: FormData, k: string) => str(f, k) || null;
 
 /* ---------- auth ---------- */
+type UserRow = { id: number; name: string; role: "admin" | "member" | "staff" | "super_admin"; password_hash: string; active: boolean };
+
+async function findUser(identifier: string) {
+  const phone = normalizePhone(identifier);
+  if (phone && !identifier.includes("@")) {
+    return one<UserRow>("select id, name, role, password_hash, active from users where phone=$1 order by (role='member') limit 1", [phone]);
+  }
+  return one<UserRow>("select id, name, role, password_hash, active from users where email=$1", [identifier]);
+}
+
 export async function loginAction(_: FormState, f: FormData): Promise<FormState> {
-  const u = await one<{ id: number; name: string; role: "admin" | "member" | "staff" | "super_admin"; password_hash: string; active: boolean }>(
-    "select id, name, role, password_hash, active from users where email=$1", [str(f, "email")]);
+  const ip = await clientIp();
+  if (!(await rateLimit(`login:${ip}`, 20, 900))) return { error: "Too many attempts. Please wait 15 minutes." };
+  const u = await findUser(str(f, "email"));
   if (!u || !u.active || !(await checkPassword(u.password_hash, str(f, "password")))) return { error: "Wrong email or password." };
   await createSession({ uid: u.id, role: u.role, name: u.name });
   const staff = isStaff({ uid: u.id, role: u.role, name: u.name });
   if (f.get("area") === "admin" && !staff) { await destroySession(); return { error: "This account has no admin access." }; }
   redirect(staff ? "/admin" : "/dashboard");
+}
+
+/* ---------- phone OTP ---------- */
+export async function requestOtpAction(_: FormState, f: FormData): Promise<FormState> {
+  const purpose = str(f, "purpose") === "reset" ? "reset" : "login";
+  const phone = normalizePhone(str(f, "phone"));
+  if (!phone) return { error: "Enter a valid Bangladeshi mobile number (01XXXXXXXXX)." };
+  const ip = await clientIp();
+  if (!(await rateLimit(`otp:p:${phone}`, 3, 600)) || !(await rateLimit(`otp:ip:${ip}`, 10, 3600)))
+    return { error: "Too many codes requested. Please try again later." };
+  const u = await one<{ id: number; active: boolean }>("select id, active from users where phone=$1 order by (role='member') limit 1", [phone]);
+  if (u?.active) {
+    const code = String(randomInt(100000, 1000000));
+    await q("update otp_codes set used = true where phone=$1 and purpose=$2 and not used", [phone, purpose]);
+    await q("insert into otp_codes(phone, purpose, code_hash, expires_at) values ($1,$2,$3, now() + interval '10 minutes')", [phone, purpose, await argonHash(code)]);
+    await sendSms(phone, `ARGG Marriage Media code: ${code}. Valid 10 minutes. Do not share it.`);
+  }
+  // Same response whether or not the number is registered (no account enumeration).
+  return { step: "code", phone, ok: "If this number is registered, a code has been sent." };
+}
+
+async function consumeOtp(phone: string, purpose: "login" | "reset", code: string) {
+  const o = await one<{ id: number; code_hash: string; attempts: number }>(
+    "select id, code_hash, attempts from otp_codes where phone=$1 and purpose=$2 and not used and expires_at > now() order by created_at desc limit 1", [phone, purpose]);
+  if (!o || o.attempts >= 5) return false;
+  const ok = /^\d{6}$/.test(code) && (await argonVerify(o.code_hash, code).catch(() => false));
+  await q(ok ? "update otp_codes set used = true where id=$1" : "update otp_codes set attempts = attempts + 1 where id=$1", [o.id]);
+  return ok;
+}
+
+export async function verifyOtpLoginAction(_: FormState, f: FormData): Promise<FormState> {
+  const phone = normalizePhone(str(f, "phone"));
+  if (!phone) return { error: "Invalid number." };
+  if (!(await consumeOtp(phone, "login", str(f, "code")))) return { step: "code", phone, error: "Wrong or expired code." };
+  const u = await one<UserRow>("select id, name, role, password_hash, active from users where phone=$1 order by (role='member') limit 1", [phone]);
+  if (!u?.active) return { error: "Account not found." };
+  await createSession({ uid: u.id, role: u.role, name: u.name });
+  await audit(u.id, "login_otp", "user", u.id);
+  redirect(isStaff({ uid: u.id, role: u.role, name: u.name }) ? "/admin" : "/dashboard");
+}
+
+export async function resetPasswordAction(_: FormState, f: FormData): Promise<FormState> {
+  const phone = normalizePhone(str(f, "phone"));
+  const pass = str(f, "password");
+  if (!phone) return { error: "Invalid number." };
+  if (pass.length < 8) return { step: "code", phone, error: "Password must be at least 8 characters." };
+  if (!(await consumeOtp(phone, "reset", str(f, "code")))) return { step: "code", phone, error: "Wrong or expired code." };
+  const u = await one<{ id: number }>("update users set password_hash=$1 where id = (select id from users where phone=$2 order by (role='member') limit 1) returning id", [await hashPassword(pass), phone]);
+  if (!u) return { error: "Account not found." };
+  await audit(u.id, "password_reset", "user", u.id);
+  return { step: "done", ok: "Password changed. You can now log in." };
 }
 
 export async function logoutAction() {
@@ -85,13 +151,19 @@ async function removePhoto(key: string | null) {
 
 /* ---------- member registration ---------- */
 export async function registerAction(_: FormState, f: FormData): Promise<FormState> {
-  const email = str(f, "email"), password = str(f, "password");
-  if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
+  const email = str(f, "email") || null, password = str(f, "password");
+  if (email && !/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
   if (password.length < 8) return { error: "Password must be at least 8 characters." };
   if (f.get("consent") !== "on") return { error: "Please accept the terms and privacy policy." };
+  const ip = await clientIp();
+  if (!(await rateLimit(`register:${ip}`, 5, 3600))) return { error: "Too many registrations from this network. Please try later." };
   const p = readProfile(f);
   if (!p.success) return { error: p.error.issues[0].message };
-  if (await one("select 1 from users where email=$1", [email])) return { error: "An account with this email already exists." };
+  const phone = normalizePhone(p.data.contact_phone);
+  if (!phone) return { error: "Enter a valid Bangladeshi mobile number (01XXXXXXXXX)." };
+  p.data.contact_phone = phone;
+  if (email && await one("select 1 from users where email=$1", [email])) return { error: "An account with this email already exists." };
+  if (await one("select 1 from users where phone=$1", [phone])) return { error: "An account with this mobile number already exists. Please log in." };
   const mc = await mediaCenterId();
   const code = newCode();
   const client = await pool.connect();
@@ -140,6 +212,7 @@ export async function inquiryAction(_: FormState, f: FormData): Promise<FormStat
   const name = str(f, "name"), phone = str(f, "phone");
   if (name.length < 2 || phone.length < 6) return { error: "Name and phone are required." };
   if (str(f, "website")) return { ok: "Thank you." }; // honeypot
+  if (!(await rateLimit(`inquiry:${await clientIp()}`, 5, 600))) return { error: "Too many requests. Please try again in a few minutes." };
   const code = str(f, "profile_code");
   const pid = code ? (await one<{ id: number }>("select id from profiles where code=$1", [code]))?.id ?? null : null;
   await q("insert into inquiries(media_center_id, profile_id, name, phone, email, message) values ($1,$2,$3,$4,$5,$6)",
@@ -200,6 +273,21 @@ export async function adminDeleteDemoAction() {
   await audit(s.uid, "delete_demo", "profile", null, { count: r.length });
   revalidatePath("/", "layout");
   redirect("/admin");
+}
+
+export async function adminReleaseContactAction(f: FormData) {
+  const s = await requireStaff();
+  const pid = parseInt(str(f, "profile_id"));
+  const iid = parseInt(str(f, "inquiry_id")) || null;
+  const toName = str(f, "to_name"), toPhone = str(f, "to_phone");
+  if (!pid || !toName || !toPhone) return;
+  await q("insert into contact_releases(media_center_id, profile_id, inquiry_id, to_name, to_phone, fee_bdt, note, released_by) values ($1,$2,$3,$4,$5,$6,$7,$8)",
+    [await mediaCenterId(), pid, iid, toName, toPhone, Number(str(f, "fee_bdt")) || 0, opt(f, "note"), s.uid]);
+  if (iid) await q("update inquiries set handled = true where id=$1", [iid]);
+  await audit(s.uid, "release_contact", "profile", pid, { to: toName, phone: toPhone, inquiry: iid });
+  revalidatePath("/admin/releases");
+  revalidatePath("/admin/inquiries");
+  revalidatePath(`/admin/profiles/${pid}`);
 }
 
 export async function adminInquiryHandledAction(f: FormData) {

@@ -42,7 +42,7 @@ export function ProfileForm({ action, profile, mode, submitLabel }: { action: Ac
       {mode === "register" && (
         <fieldset className="grid gap-4 rounded-xl bg-white p-5 ring-1 ring-rose-100 sm:grid-cols-2">
           <legend className="px-1 font-semibold text-rose-800">Account</legend>
-          <F label="Email *"><input name="email" type="email" required className={inp} /></F>
+          <F label="Email (optional)"><input name="email" type="email" className={inp} /></F>
           <F label="Password * (min 8)"><input name="password" type="password" minLength={8} required className={inp} /></F>
         </fieldset>
       )}
@@ -78,7 +78,7 @@ export function ProfileForm({ action, profile, mode, submitLabel }: { action: Ac
 
       <fieldset className="grid gap-4 rounded-xl bg-white p-5 ring-1 ring-rose-100 sm:grid-cols-2">
         <legend className="px-1 font-semibold text-rose-800">Contact and photo (private)</legend>
-        <F label="Phone *"><input name="contact_phone" defaultValue={val(p, "contact_phone")} required className={inp} placeholder="01XXXXXXXXX" /></F>
+        <F label={mode === "register" ? "Mobile number * (used for login)" : "Phone *"}><input name="contact_phone" defaultValue={val(p, "contact_phone")} required className={inp} placeholder="01XXXXXXXXX" /></F>
         <F label="Contact email"><input name="contact_email" type="email" defaultValue={val(p, "contact_email")} className={inp} /></F>
         {mode !== "register" && (
           <F label="Main photo (JPEG/PNG/WebP, max 5 MB)" wide>

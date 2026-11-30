@@ -13,8 +13,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     ["/admin/profiles?status=pending", "Pending review", c?.pending],
     ["/admin/profiles/new", "Add profile"],
     ["/admin/inquiries", "Inquiries", c?.inq],
+    ["/admin/releases", "Contact releases"],
     ["/admin/packages", "Packages"],
     ["/admin/users", "Users & staff"],
+    ["/admin/sms", "SMS outbox"],
     ["/admin/audit", "Audit log"],
   ];
   return (
