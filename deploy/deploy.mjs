@@ -17,9 +17,13 @@ const ssh = (cmd, input) => execFileSync('ssh', ['-i', KEY, '-o', 'BatchMode=yes
 const scp = (src, dst) => execFileSync('scp', ['-i', KEY, '-o', 'BatchMode=yes', src, `${HOST}:${dst}`], { stdio: ['ignore', 'inherit', 'inherit'] });
 
 function secrets() {
-  if (existsSync(SEC)) return JSON.parse(readFileSync(SEC, 'utf8'));
+  if (existsSync(SEC)) {
+    const s = JSON.parse(readFileSync(SEC, 'utf8'));
+    if (!s.adminPass) { s.adminPass = randomBytes(9).toString('base64url'); writeFileSync(SEC, JSON.stringify(s, null, 2)); }
+    return s;
+  }
   const r = () => randomBytes(24).toString('base64url');
-  const s = { sitePass: r(), dbPass: r(), authSecret: randomBytes(32).toString('hex') };
+  const s = { sitePass: r(), dbPass: r(), authSecret: randomBytes(32).toString('hex'), adminPass: randomBytes(9).toString('base64url') };
   writeFileSync(SEC, JSON.stringify(s, null, 2));
   return s;
 }
@@ -45,15 +49,16 @@ const steps = {
   },
   upload() {
     const tgz = path.join(os.tmpdir(), 'marriageweb.tgz');
-    execFileSync('tar', ['-czf', tgz, '--exclude=node_modules', '--exclude=.next', '--exclude=.git', '--exclude=.env*', '--exclude=deploy/.secrets.json', '-C', ROOT, '.'], { stdio: 'inherit' });
+    execFileSync('tar', ['-czf', tgz, '--exclude=node_modules', '--exclude=.next', '--exclude=.git', '--exclude=.env*', '--exclude=storage', '--exclude=deploy/.secrets.json', '-C', ROOT, '.'], { stdio: 'inherit' });
     scp(tgz, '/root/marriageweb.tgz');
   },
   remote() {
+    const s = secrets();
     ssh(`set -e
 rm -rf /tmp/marriagedeploy && mkdir /tmp/marriagedeploy && tar -xzf /root/marriageweb.tgz -C /tmp/marriagedeploy
 rsync -a --delete --exclude .env.production --exclude node_modules --exclude .next /tmp/marriagedeploy/ ${APP}/
 chown -R ${U}:${U} ${APP}
-sudo -u ${U} -H bash -lc 'cd ${APP} && npm ci --no-audit --no-fund && set -a && . ./.env.production && set +a && npm run build'
+sudo -u ${U} -H bash -lc 'cd ${APP} && npm ci --no-audit --no-fund && set -a && . ./.env.production && set +a && node scripts/migrate.mjs && ADMIN_EMAIL=admin@arggbd.com ADMIN_PASSWORD=${s.adminPass} node scripts/seed.mjs && npm run build'
 sudo -u ${U} -H bash -lc 'cd ${APP} && set -a && . ./.env.production && set +a && (pm2 describe ${NAME} >/dev/null 2>&1 && pm2 restart ${NAME} --update-env || pm2 start ecosystem.config.cjs) && pm2 save'
 sleep 3 && curl -fsS http://127.0.0.1:${PORT}/api/health && echo && echo REMOTE_DONE`);
   },

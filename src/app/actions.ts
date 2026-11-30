@@ -1,0 +1,253 @@
+"use server";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { mkdir, writeFile, unlink } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import { q, one, audit, mediaCenterId, pool } from "@/lib/db";
+import { createSession, destroySession, checkPassword, hashPassword, requireStaff, requireMember, isStaff } from "@/lib/auth";
+import { newCode } from "@/lib/profiles";
+
+export type FormState = { error?: string; ok?: string } | undefined;
+
+const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
+const opt = (f: FormData, k: string) => str(f, k) || null;
+
+/* ---------- auth ---------- */
+export async function loginAction(_: FormState, f: FormData): Promise<FormState> {
+  const u = await one<{ id: number; name: string; role: "admin" | "member" | "staff" | "super_admin"; password_hash: string; active: boolean }>(
+    "select id, name, role, password_hash, active from users where email=$1", [str(f, "email")]);
+  if (!u || !u.active || !(await checkPassword(u.password_hash, str(f, "password")))) return { error: "Wrong email or password." };
+  await createSession({ uid: u.id, role: u.role, name: u.name });
+  const staff = isStaff({ uid: u.id, role: u.role, name: u.name });
+  if (f.get("area") === "admin" && !staff) { await destroySession(); return { error: "This account has no admin access." }; }
+  redirect(staff ? "/admin" : "/dashboard");
+}
+
+export async function logoutAction() {
+  await destroySession();
+  redirect("/");
+}
+
+/* ---------- profile fields ---------- */
+const profileSchema = z.object({
+  full_name: z.string().min(2, "Name is required"),
+  gender: z.enum(["male", "female"]),
+  dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date of birth is required"),
+  height_cm: z.coerce.number().int().min(120).max(220).nullable(),
+  marital_status: z.string().min(1),
+  religion: z.string().min(1),
+  district: z.string().nullable(),
+  country: z.string().min(1),
+  education: z.string().nullable(),
+  profession: z.string().nullable(),
+  income_range: z.string().nullable(),
+  family_type: z.string().nullable(),
+  father_occupation: z.string().nullable(),
+  siblings: z.string().nullable(),
+  about: z.string().max(2000).nullable(),
+  partner_expectation: z.string().max(2000).nullable(),
+  posted_by: z.string().min(1),
+  contact_phone: z.string().min(6, "Phone is required"),
+  contact_email: z.string().email().nullable().or(z.literal(null)),
+});
+
+function readProfile(f: FormData) {
+  const h = str(f, "height_cm");
+  return profileSchema.safeParse({
+    full_name: str(f, "full_name"), gender: str(f, "gender"), dob: str(f, "dob"),
+    height_cm: h ? h : null, marital_status: str(f, "marital_status"), religion: str(f, "religion"),
+    district: opt(f, "district"), country: str(f, "country") || "Bangladesh", education: opt(f, "education"),
+    profession: opt(f, "profession"), income_range: opt(f, "income_range"), family_type: opt(f, "family_type"),
+    father_occupation: opt(f, "father_occupation"), siblings: opt(f, "siblings"), about: opt(f, "about"),
+    partner_expectation: opt(f, "partner_expectation"), posted_by: str(f, "posted_by") || "self",
+    contact_phone: str(f, "contact_phone"), contact_email: opt(f, "contact_email"),
+  });
+}
+
+const COLS = ["full_name", "gender", "dob", "height_cm", "marital_status", "religion", "district", "country", "education", "profession", "income_range", "family_type", "father_occupation", "siblings", "about", "partner_expectation", "posted_by", "contact_phone", "contact_email"] as const;
+
+async function savePhoto(code: string, file: File | null) {
+  if (!file || file.size === 0) return null;
+  if (file.size > 5 * 1024 * 1024) throw new Error("Photo must be under 5 MB.");
+  const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[file.type];
+  if (!ext) throw new Error("Photo must be JPEG, PNG or WebP.");
+  const dir = path.resolve(process.env.STORAGE_DIR || "./storage", "photos");
+  await mkdir(dir, { recursive: true });
+  const key = `${code}-${Date.now()}.${ext}`;
+  await writeFile(path.join(dir, key), Buffer.from(await file.arrayBuffer()));
+  return key;
+}
+
+async function removePhoto(key: string | null) {
+  if (key) await unlink(path.resolve(process.env.STORAGE_DIR || "./storage", "photos", key)).catch(() => {});
+}
+
+/* ---------- member registration ---------- */
+export async function registerAction(_: FormState, f: FormData): Promise<FormState> {
+  const email = str(f, "email"), password = str(f, "password");
+  if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
+  if (password.length < 8) return { error: "Password must be at least 8 characters." };
+  if (f.get("consent") !== "on") return { error: "Please accept the terms and privacy policy." };
+  const p = readProfile(f);
+  if (!p.success) return { error: p.error.issues[0].message };
+  if (await one("select 1 from users where email=$1", [email])) return { error: "An account with this email already exists." };
+  const mc = await mediaCenterId();
+  const code = newCode();
+  const client = await pool.connect();
+  let uid: number;
+  try {
+    await client.query("begin");
+    uid = (await client.query("insert into users(media_center_id, role, name, email, phone, password_hash) values ($1,'member',$2,$3,$4,$5) returning id",
+      [mc, p.data.full_name, email, p.data.contact_phone, await hashPassword(password)])).rows[0].id;
+    const vals = COLS.map((c) => p.data[c]);
+    await client.query(`insert into profiles(media_center_id, user_id, code, status, ${COLS.join(",")}) values ($1,$2,$3,'pending',${COLS.map((_, i) => `$${i + 4}`).join(",")})`,
+      [mc, uid, code, ...vals]);
+    await client.query("commit");
+  } catch (e) {
+    await client.query("rollback");
+    throw e;
+  } finally {
+    client.release();
+  }
+  await audit(uid, "register", "profile", code);
+  await createSession({ uid, role: "member", name: p.data.full_name });
+  redirect("/dashboard?welcome=1");
+}
+
+export async function memberUpdateAction(_: FormState, f: FormData): Promise<FormState> {
+  const s = await requireMember();
+  const cur = await one<{ id: number; code: string; photo_key: string | null; status: string }>("select id, code, photo_key, status from profiles where user_id=$1", [s.uid]);
+  if (!cur) return { error: "Profile not found." };
+  const p = readProfile(f);
+  if (!p.success) return { error: p.error.issues[0].message };
+  let photo = cur.photo_key;
+  try {
+    const k = await savePhoto(cur.code, f.get("photo") as File | null);
+    if (k) { await removePhoto(photo); photo = k; }
+  } catch (e) { return { error: (e as Error).message }; }
+  // Material edits after verification go back to staff review.
+  const status = cur.status === "verified" ? "pending" : cur.status;
+  await q(`update profiles set ${COLS.map((c, i) => `${c}=$${i + 1}`).join(",")}, photo_key=$${COLS.length + 1}, status=$${COLS.length + 2}, updated_at=now() where id=$${COLS.length + 3}`,
+    [...COLS.map((c) => p.data[c]), photo, status, cur.id]);
+  await audit(s.uid, "member_update", "profile", cur.code);
+  revalidatePath("/dashboard");
+  return { ok: status !== cur.status ? "Saved. Your changes will be reviewed by our staff." : "Profile saved." };
+}
+
+/* ---------- public inquiry ---------- */
+export async function inquiryAction(_: FormState, f: FormData): Promise<FormState> {
+  const name = str(f, "name"), phone = str(f, "phone");
+  if (name.length < 2 || phone.length < 6) return { error: "Name and phone are required." };
+  if (str(f, "website")) return { ok: "Thank you." }; // honeypot
+  const code = str(f, "profile_code");
+  const pid = code ? (await one<{ id: number }>("select id from profiles where code=$1", [code]))?.id ?? null : null;
+  await q("insert into inquiries(media_center_id, profile_id, name, phone, email, message) values ($1,$2,$3,$4,$5,$6)",
+    [await mediaCenterId(), pid, name, phone, opt(f, "email"), str(f, "message").slice(0, 2000)]);
+  return { ok: "Thank you. Our team will call you shortly." };
+}
+
+/* ---------- admin ---------- */
+export async function adminSaveProfileAction(_: FormState, f: FormData): Promise<FormState> {
+  const s = await requireStaff();
+  const id = parseInt(str(f, "id")) || null;
+  const p = readProfile(f);
+  if (!p.success) return { error: p.error.issues[0].message };
+  const status = str(f, "status") || "pending";
+  const featured = f.get("featured") === "on";
+  const code = id ? (await one<{ code: string }>("select code from profiles where id=$1", [id]))!.code : newCode();
+  let photo: string | null = id ? (await one<{ photo_key: string | null }>("select photo_key from profiles where id=$1", [id]))!.photo_key : null;
+  try {
+    const k = await savePhoto(code, f.get("photo") as File | null);
+    if (k) { await removePhoto(photo); photo = k; }
+    if (f.get("remove_photo") === "on") { await removePhoto(photo); photo = null; }
+  } catch (e) { return { error: (e as Error).message }; }
+  const vals = COLS.map((c) => p.data[c]);
+  if (id) {
+    await q(`update profiles set ${COLS.map((c, i) => `${c}=$${i + 1}`).join(",")}, status=$${COLS.length + 1}, featured=$${COLS.length + 2}, photo_key=$${COLS.length + 3}, updated_at=now() where id=$${COLS.length + 4}`,
+      [...vals, status, featured, photo, id]);
+    await audit(s.uid, "update", "profile", code, { status });
+  } else {
+    await q(`insert into profiles(media_center_id, code, status, featured, photo_key, ${COLS.join(",")}) values ($1,$2,$3,$4,$5,${COLS.map((_, i) => `$${i + 6}`).join(",")})`,
+      [await mediaCenterId(), code, status, featured, photo, ...vals]);
+    await audit(s.uid, "create", "profile", code);
+  }
+  revalidatePath("/admin/profiles");
+  redirect(`/admin/profiles?saved=${code}`);
+}
+
+export async function adminSetStatusAction(f: FormData) {
+  const s = await requireStaff();
+  const id = parseInt(str(f, "id")), status = str(f, "status");
+  await q("update profiles set status=$1, updated_at=now() where id=$2", [status, id]);
+  await audit(s.uid, "set_status", "profile", id, { status });
+  revalidatePath("/admin/profiles");
+  revalidatePath("/admin");
+}
+
+export async function adminDeleteProfileAction(f: FormData) {
+  const s = await requireStaff();
+  const id = parseInt(str(f, "id"));
+  const r = await one<{ code: string; photo_key: string | null }>("delete from profiles where id=$1 returning code, photo_key", [id]);
+  if (r) { await removePhoto(r.photo_key); await audit(s.uid, "delete", "profile", r.code); }
+  redirect("/admin/profiles");
+}
+
+export async function adminDeleteDemoAction() {
+  const s = await requireStaff();
+  if (s.role !== "admin" && s.role !== "super_admin") return;
+  const r = await q("delete from profiles where is_demo returning id");
+  await audit(s.uid, "delete_demo", "profile", null, { count: r.length });
+  revalidatePath("/", "layout");
+  redirect("/admin");
+}
+
+export async function adminInquiryHandledAction(f: FormData) {
+  const s = await requireStaff();
+  const id = parseInt(str(f, "id"));
+  await q("update inquiries set handled = not handled where id=$1", [id]);
+  await audit(s.uid, "toggle_handled", "inquiry", id);
+  revalidatePath("/admin/inquiries");
+}
+
+export async function adminSavePackageAction(f: FormData) {
+  const s = await requireStaff();
+  const id = parseInt(str(f, "id")) || null;
+  const vals = [str(f, "name"), str(f, "description"), Number(str(f, "price_bdt")) || 0, parseInt(str(f, "duration_days")) || 30, str(f, "region") === "abroad" ? "abroad" : "bd", parseInt(str(f, "sort")) || 0, f.get("active") === "on"];
+  if (!vals[0]) return;
+  if (id) await q("update packages set name=$1, description=$2, price_bdt=$3, duration_days=$4, region=$5, sort=$6, active=$7 where id=$8", [...vals, id]);
+  else await q("insert into packages(media_center_id, name, description, price_bdt, duration_days, region, sort, active) values ($8,$1,$2,$3,$4,$5,$6,$7)", [...vals, await mediaCenterId()]);
+  await audit(s.uid, id ? "update" : "create", "package", id, { name: vals[0] });
+  revalidatePath("/admin/packages");
+  revalidatePath("/packages");
+}
+
+export async function adminDeletePackageAction(f: FormData) {
+  const s = await requireStaff();
+  const id = parseInt(str(f, "id"));
+  await q("delete from packages where id=$1", [id]);
+  await audit(s.uid, "delete", "package", id);
+  revalidatePath("/admin/packages");
+}
+
+export async function adminCreateStaffAction(f: FormData) {
+  const s = await requireStaff();
+  if (s.role !== "admin" && s.role !== "super_admin") return;
+  const email = str(f, "email"), pass = str(f, "password"), role = str(f, "role") === "admin" ? "admin" : "staff";
+  if (!email || pass.length < 8) return;
+  await q(`insert into users(media_center_id, role, name, email, password_hash) values ($1,$2,$3,$4,$5)
+           on conflict (email) do update set role=excluded.role, password_hash=excluded.password_hash, active=true`,
+    [await mediaCenterId(), role, str(f, "name") || email, email, await hashPassword(pass)]);
+  await audit(s.uid, "upsert_staff", "user", email, { role });
+  revalidatePath("/admin/users");
+}
+
+export async function adminToggleUserAction(f: FormData) {
+  const s = await requireStaff();
+  if (s.role !== "admin" && s.role !== "super_admin") return;
+  const id = parseInt(str(f, "id"));
+  if (id === s.uid) return;
+  await q("update users set active = not active where id=$1", [id]);
+  await audit(s.uid, "toggle_active", "user", id);
+  revalidatePath("/admin/users");
+}
