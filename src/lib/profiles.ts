@@ -10,6 +10,9 @@ export type ProfileRow = {
   featured: boolean; is_demo: boolean; views: number; created_at: Date; user_id: number | null; age: number;
 };
 
+/** Unclaimed (staff-entered) Bangladeshi profiles have free public photos. */
+export const freePhotos = (p: { user_id: number | null; country: string | null; status: string }) => !p.user_id && p.country === "Bangladesh" && p.status === "verified";
+
 export type SearchParams = Record<string, string | string[] | undefined>;
 const s = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
 

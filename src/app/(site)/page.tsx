@@ -1,3 +1,4 @@
+import { freePhotos } from "@/lib/profiles";
 import Link from "next/link";
 import { QuickSearch } from "@/components/SearchForms";
 import { ProfileCard, Pagination } from "@/components/ProfileCard";
@@ -57,7 +58,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
           </div>
         </div>
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {res.rows.map((p) => <ProfileCard key={p.id} p={p} showPhoto={!!s || !p.user_id} tr={tr} />)}
+          {res.rows.map((p) => <ProfileCard key={p.id} p={p} showPhoto={!!s || freePhotos(p)} tr={tr} />)}
         </div>
         <Pagination page={res.page} pages={res.pages} base="/" sp={sp} tr={tr} />
       </section>
