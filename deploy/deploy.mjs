@@ -58,7 +58,7 @@ const steps = {
 rm -rf /tmp/marriagedeploy && mkdir /tmp/marriagedeploy && tar -xzf /root/marriageweb.tgz -C /tmp/marriagedeploy
 rsync -a --delete --exclude .env.production --exclude node_modules --exclude .next /tmp/marriagedeploy/ ${APP}/
 chown -R ${U}:${U} ${APP}
-sudo -u ${U} -H bash -lc 'cd ${APP} && npm ci --no-audit --no-fund && set -a && . ./.env.production && set +a && node scripts/migrate.mjs && ADMIN_EMAIL=admin@arggbd.com ADMIN_PASSWORD=${s.adminPass} node scripts/seed.mjs && npm run build'
+sudo -u ${U} -H bash -lc 'cd ${APP} && npm ci --no-audit --no-fund && set -a && . ./.env.production && set +a && node scripts/migrate.mjs && SEED_DEMO_COUNT=0 ADMIN_EMAIL=admin@arggbd.com ADMIN_PASSWORD=${s.adminPass} node scripts/seed.mjs && npm run build'
 sudo -u ${U} -H bash -lc 'cd ${APP} && set -a && . ./.env.production && set +a && (pm2 describe ${NAME} >/dev/null 2>&1 && pm2 restart ${NAME} --update-env || pm2 start ecosystem.config.cjs) && pm2 save'
 sleep 3 && curl -fsS http://127.0.0.1:${PORT}/api/health && echo && echo REMOTE_DONE`);
   },
