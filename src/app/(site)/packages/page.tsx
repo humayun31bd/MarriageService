@@ -18,7 +18,7 @@ function Grid({ items, tr }: { items: Pk[]; tr: ReturnType<typeof makeT> }) {
           <p className="mt-2 flex-1 text-sm text-stone-600">{x.description}</p>
           <p className="mt-4 text-2xl font-bold">{Number(x.price_bdt) ? `৳${num(Number(x.price_bdt).toLocaleString("en-US"))}` : t("free")}</p>
           <p className="text-xs text-stone-500">{t("duration")}: {num(x.duration_days)} {t("days")}</p>
-          <Link href="/contact" className="mt-4 rounded-md bg-rose-700 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-rose-800">{t("choose")}</Link>
+          <Link href="/dashboard/plan" className="mt-4 rounded-md bg-rose-700 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-rose-800">{t("choose")}</Link>
         </div>
       ))}
     </div>

@@ -19,6 +19,25 @@ export default async function AdminHome() {
   const recent = await q<{ id: number; code: string; full_name: string; gender: string; status: string; created_at: Date }>(
     "select id, code, full_name, gender, status, created_at from profiles where not is_demo order by created_at desc limit 8");
   const byDistrict = await q<{ district: string; c: string }>("select district, count(*) c from profiles where status='verified' and district is not null group by 1 order by 2 desc limit 8");
+  const k = (await one<Record<string, string>>(`select
+    (select count(*) from users where role='member' and created_at > now() - interval '30 days') signups,
+    (select count(*) from interviews where status='completed' and completed_at > now() - interval '30 days') iv_done,
+    (select count(*) from interviews where outcome='approved' and completed_at > now() - interval '30 days') iv_ok,
+    (select count(*) from suggestions where created_at > now() - interval '30 days') sugg,
+    (select count(*) from interests where action='interested' and created_at > now() - interval '30 days') int_sent,
+    (select count(*) from interests where action='interested' and status='accepted' and responded_at > now() - interval '30 days') int_acc,
+    (select count(*) from conversations where created_at > now() - interval '30 days') chats,
+    (select count(*) from profiles where last_active_at > now() - interval '7 days' and user_id is not null) wau,
+    (select coalesce(sum(amount_bdt),0) from orders where status='paid' and paid_at > now() - interval '30 days') revenue,
+    (select count(*) from profiles where plan <> 'free') paid,
+    (select count(*) from reports where created_at > now() - interval '30 days') reports,
+    (select count(*) from profiles where status='matched') matched`))!;
+  const pct = (a: string, b: string) => (Number(b) ? `${Math.round((Number(a) / Number(b)) * 100)}%` : "-");
+  const kpis: [string, string, string?][] = [
+    ["New members (30d)", k.signups], ["Weekly active members", k.wau], ["Interviews done (30d)", k.iv_done, `${pct(k.iv_ok, k.iv_done)} approved`],
+    ["Suggestions sent (30d)", k.sugg], ["Interest sent (30d)", k.int_sent, `${pct(k.int_sent, k.sugg)} of suggestions`], ["Mutual interest (30d)", k.int_acc, `${pct(k.int_acc, k.int_sent)} acceptance`],
+    ["New chats (30d)", k.chats], ["Revenue (30d)", `৳${Number(k.revenue).toLocaleString()}`, `${k.paid} paid members`], ["Reports (30d)", k.reports], ["Marked matched", k.matched],
+  ];
   const cards: [string, string, string][] = [
     ["Total profiles", st.total, "/admin/profiles"],
     ["Verified (live)", st.verified, "/admin/profiles?status=verified"],
@@ -39,6 +58,14 @@ export default async function AdminHome() {
           </Link>
         ))}
       </div>
+      <section className="rounded-xl bg-white p-4 ring-1 ring-stone-200">
+        <h2 className="mb-3 font-semibold">Key metrics</h2>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {kpis.map(([l, v, sub]) => (
+            <div key={l} className="rounded-lg bg-stone-50 p-3"><div className="text-xs text-stone-500">{l}</div><div className="text-xl font-bold">{v}</div>{sub && <div className="text-xs text-emerald-700">{sub}</div>}</div>
+          ))}
+        </div>
+      </section>
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl bg-white p-4 ring-1 ring-stone-200">
           <h2 className="mb-3 font-semibold">Latest real registrations</h2>

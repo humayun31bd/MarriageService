@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { q, one, mediaCenterId } from "@/lib/db";
-import { adminSaveRulesAction, adminRecomputeAction, adminRunBatchAction, adminOverrideAction } from "@/app/admin-actions";
+import { adminSaveRulesAction, adminRecomputeAction, adminRunBatchAction, adminOverrideAction, adminRollbackRulesAction } from "@/app/admin-actions";
 
 const inp = "w-20 rounded border px-2 py-1 text-sm";
 const FIELDS: [string, string][] = [
@@ -18,7 +18,7 @@ export default async function MatchingAdmin({ searchParams }: { searchParams: Pr
             (select max(computed_at) from match_scores) computed,
             (select count(*) from suggestions where state <> 'new' and created_at > now() - interval '30 days') acted,
             (select count(*) from suggestions where state = 'interested' and created_at > now() - interval '30 days') interested`);
-  const history = await q<{ plan: string; changed_at: Date; name: string | null }>("select h.plan, h.changed_at, u.name from suggestion_rules_history h left join users u on u.id=h.changed_by order by h.id desc limit 10");
+  const history = await q<{ id: number; plan: string; changed_at: Date; name: string | null }>("select h.id, h.plan, h.changed_at, u.name from suggestion_rules_history h left join users u on u.id=h.changed_by order by h.id desc limit 10");
   const code = sp.code?.toUpperCase();
   const target = code ? await one<{ id: number; code: string; plan: string; status: string }>("select id, code, plan, status from profiles where code=$1", [code]) : undefined;
   const top = target ? await q<{ code: string; mutual_score: number; p_ab: number; reason: string }>(
@@ -60,7 +60,14 @@ export default async function MatchingAdmin({ searchParams }: { searchParams: Pr
           </tbody>
         </table>
         <p className="mt-2 text-xs text-stone-500">Protected traits (skin tone, ethnicity, disability) are never used for scoring. Mutual score = √(P(a→b) × P(b→a)).</p>
-        {history.length > 0 && <p className="mt-2 text-xs text-stone-500">Recent changes: {history.map((h) => `${h.plan} by ${h.name ?? "?"} ${new Date(h.changed_at).toLocaleDateString("en-GB")}`).join(" · ")}</p>}
+        {history.length > 0 && (
+          <div className="mt-3 text-xs text-stone-600"><p className="font-semibold">Change history (restore a previous version):</p>
+            <ul>{history.map((h) => (
+              <li key={h.id} className="flex items-center gap-2">{h.plan} · changed by {h.name ?? "?"} · {new Date(h.changed_at).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" })}
+                <form action={adminRollbackRulesAction}><input type="hidden" name="id" value={h.id} /><button className="text-rose-700 underline">restore version before this change</button></form></li>
+            ))}</ul>
+          </div>
+        )}
       </section>
 
       <section className="rounded-lg bg-white p-4 shadow-sm">

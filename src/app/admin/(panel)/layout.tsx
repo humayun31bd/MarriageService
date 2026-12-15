@@ -6,9 +6,9 @@ export const dynamic = "force-dynamic";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const s = await requireStaff();
-  const c = await one<{ pending: string; inq: string; iv: string; ph: string; rep: string }>(`select (select count(*) from profiles where status='pending') pending, (select count(*) from inquiries where not handled) inq,
+  const c = await one<{ pending: string; inq: string; iv: string; ph: string; rep: string; pay: string }>(`select (select count(*) from profiles where status='pending') pending, (select count(*) from inquiries where not handled) inq,
     (select count(*) from interviews where status='booked' and scheduled_at < now() + interval '1 day') iv, (select count(*) from profile_photos where status='pending') ph,
-    (select count(*) from reports where status='open') rep`);
+    (select count(*) from reports where status='open') rep, (select count(*) from orders where status='pending' and method <> 'sslcommerz') pay`);
   const links: [string, string, string?][] = [
     ["/admin", "Dashboard"],
     ["/admin/profiles", "Profiles"],
@@ -18,6 +18,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     ["/admin/photos", "Photo approval", c?.ph],
     ["/admin/matching", "Matching rules"],
     ["/admin/reports", "Reports & chats", c?.rep],
+    ["/admin/payments", "Payments", c?.pay],
     ["/admin/inquiries", "Inquiries", c?.inq],
     ["/admin/releases", "Contact releases"],
     ["/admin/packages", "Packages"],

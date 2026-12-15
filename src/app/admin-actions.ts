@@ -6,6 +6,7 @@ import { requireStaff } from "@/lib/auth";
 import { removeFile, syncMainPhoto, makeWatermark } from "@/lib/photos";
 import { recomputeMatches, recomputeSoon, runDailyBatches, buildBatchFor } from "@/lib/matching";
 import { sendSms } from "@/lib/sms";
+import { activateOrder } from "@/lib/payments";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const int = (f: FormData, k: string) => parseInt(str(f, k)) || null;
@@ -168,6 +169,63 @@ export async function adminOverrideAction(f: FormData) {
     await q("insert into suggestion_overrides(profile_id, candidate_id, action, created_by) values ($1,$2,$3,$4) on conflict (profile_id, candidate_id) do update set action=$3, created_by=$4, created_at=now()", [a.id, b.id, action, s.uid]);
   await audit(s.uid, "override_" + action, "profile", code, { candidate: cand });
   redirect(`/admin/matching?code=${code}`);
+}
+
+/* ---------------- payments ---------------- */
+export async function adminOrderAction(f: FormData) {
+  const s = await requireStaff();
+  const id = int(f, "id")!, action = str(f, "action");
+  if (action === "approve") await activateOrder(id, s.uid);
+  else if (action === "reject") {
+    const o = await one<{ user_id: number | null }>("update orders set status='rejected', verified_by=$2, note=$3 where id=$1 and status='pending' returning user_id", [id, s.uid, str(f, "note") || null]);
+    if (o?.user_id) {
+      const u = await one<{ phone: string | null }>("select phone from users where id=$1", [o.user_id]);
+      if (u?.phone) await sendSms(u.phone, "ARGG Marriage Media: we could not verify your payment. Please check the Transaction ID or call our office.");
+    }
+    await audit(s.uid, "order_rejected", "order", id);
+  }
+  revalidatePath("/admin/payments");
+}
+
+/** Record a cash/bank payment taken at the office and activate immediately. */
+export async function adminRecordPaymentAction(f: FormData) {
+  const s = await requireStaff();
+  const code = str(f, "code").toUpperCase();
+  const p = await one<{ id: number; user_id: number | null; media_center_id: number }>("select id, user_id, media_center_id from profiles where code=$1", [code]);
+  const k = await one<{ id: number; plan: string; duration_days: number; price_bdt: string }>("select id, plan, duration_days, price_bdt from packages where id=$1", [int(f, "package_id")]);
+  if (!p || !k) redirect("/admin/payments?err=notfound");
+  const method = ["cash", "bank", "bkash", "nagad"].includes(str(f, "method")) ? str(f, "method") : "cash";
+  const amount = Number(str(f, "amount")) || Number(k.price_bdt);
+  const o = await one<{ id: number }>(
+    "insert into orders(media_center_id, profile_id, user_id, package_id, plan, duration_days, amount_bdt, method, trx_id, note) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id",
+    [p.media_center_id, p.id, p.user_id, k.id, k.plan, k.duration_days, amount, method, str(f, "trx_id").toUpperCase() || null, `Recorded by staff. ${str(f, "note")}`]);
+  await activateOrder(o!.id, s.uid);
+  redirect("/admin/payments?recorded=1");
+}
+
+/* ---------------- rule rollback ---------------- */
+export async function adminRollbackRulesAction(f: FormData) {
+  const s = await requireStaff();
+  const h = await one<{ media_center_id: number; plan: string; snapshot: Record<string, unknown> }>("select media_center_id, plan, snapshot from suggestion_rules_history where id=$1", [int(f, "id")]);
+  if (!h) return;
+  const cur = await one("select * from suggestion_rules where media_center_id=$1 and plan=$2", [h.media_center_id, h.plan]);
+  await q("insert into suggestion_rules_history(media_center_id, plan, snapshot, changed_by) values ($1,$2,$3,$4)", [h.media_center_id, h.plan, JSON.stringify(cur), s.uid]);
+  const k = ["quota", "release_hour", "order_mode", "explore_pct", "verified_boost", "cooldown_days", "exposure_cap", "pause_after", "w_pref", "w_behavior", "w_interview"];
+  await q(`update suggestion_rules set ${k.map((c, i) => `${c}=$${i + 3}`).join(",")}, updated_by=$${k.length + 3}, updated_at=now() where media_center_id=$1 and plan=$2`,
+    [h.media_center_id, h.plan, ...k.map((c) => h.snapshot[c]), s.uid]);
+  await audit(s.uid, "rollback_rules", "suggestion_rules", h.plan, { history: int(f, "id") });
+  recomputeSoon();
+  revalidatePath("/admin/matching");
+}
+
+export async function adminSetPlanAction(f: FormData) {
+  const s = await requireStaff();
+  const id = int(f, "profile_id"), plan = str(f, "plan");
+  if (!["free", "silver", "gold"].includes(plan)) return;
+  const until = str(f, "until");
+  await q("update profiles set plan=$2, plan_expires_at=$3 where id=$1", [id, plan, plan === "free" ? null : until || null]);
+  await audit(s.uid, "set_plan", "profile", id, { plan, until });
+  revalidatePath(`/admin/profiles/${id}`);
 }
 
 /* ---------------- chat moderation ---------------- */

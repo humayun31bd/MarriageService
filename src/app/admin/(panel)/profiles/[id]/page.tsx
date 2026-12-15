@@ -4,6 +4,7 @@ import { one, q } from "@/lib/db";
 import { ProfileForm } from "@/components/Forms";
 import { adminSaveProfileAction, adminDeleteProfileAction } from "@/app/actions";
 import { Avatar } from "@/components/ProfileCard";
+import { adminSetPlanAction, adminPhotoReviewAction } from "@/app/admin-actions";
 
 export default async function EditProfile({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -12,6 +13,8 @@ export default async function EditProfile({ params }: { params: Promise<{ id: st
   if (!isNew && !p) notFound();
   const inquiries = p ? await q<{ id: number; name: string; phone: string; created_at: Date; handled: boolean }>("select id, name, phone, created_at, handled from inquiries where profile_id=$1 order by created_at desc limit 20", [p.id]) : [];
   const releases = p ? await q<{ id: number; to_name: string; to_phone: string; fee_bdt: string; created_at: Date }>("select id, to_name, to_phone, fee_bdt, created_at from contact_releases where profile_id=$1 order by created_at desc", [p.id]) : [];
+  const photos = p ? await q<{ id: number; status: string; is_main: boolean }>("select id, status, is_main from profile_photos where profile_id=$1 order by is_main desc, id", [p.id]) : [];
+  const ivs = p ? await q<{ id: number; scheduled_at: Date; status: string; outcome: string | null }>("select id, scheduled_at, status, outcome from interviews where profile_id=$1 order by id desc", [p.id]) : [];
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <Link href="/admin/profiles" className="text-sm text-rose-700 hover:underline">← All profiles</Link>
@@ -25,6 +28,36 @@ export default async function EditProfile({ params }: { params: Promise<{ id: st
       <ProfileForm action={adminSaveProfileAction} profile={p ?? null} mode="admin" submitLabel={isNew ? "Create profile" : "Save profile"} />
       {p && (
         <>
+          <section className="grid gap-4 rounded-xl bg-white p-4 ring-1 ring-stone-200 md:grid-cols-2">
+            <div>
+              <h2 className="mb-2 font-semibold">Plan</h2>
+              <form action={adminSetPlanAction} className="flex flex-wrap items-center gap-2 text-sm">
+                <input type="hidden" name="profile_id" value={String(p.id)} />
+                <select name="plan" defaultValue={String(p.plan)} className="rounded border px-2 py-1"><option value="free">Free</option><option value="silver">Silver</option><option value="gold">Gold</option></select>
+                until <input type="date" name="until" defaultValue={p.plan_expires_at ? new Date(p.plan_expires_at as Date).toISOString().slice(0, 10) : ""} className="rounded border px-2 py-1" />
+                <button className="rounded bg-stone-800 px-3 py-1 text-white">Set plan</button>
+              </form>
+              <p className="mt-1 text-xs text-stone-500">Paid plans are normally set automatically from <Link href="/admin/payments" className="underline">Payments</Link>.</p>
+              <h2 className="mb-1 mt-4 font-semibold">Interviews</h2>
+              {ivs.length === 0 ? <p className="text-sm text-stone-500">None.</p> : <ul className="text-sm">{ivs.map((i) => <li key={i.id}><Link href={`/admin/interviews/${i.id}`} className="underline">{new Date(i.scheduled_at).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" })}</Link> · {i.status}{i.outcome && ` · ${i.outcome}`}</li>)}</ul>}
+            </div>
+            <div>
+              <h2 className="mb-2 font-semibold">Photos ({photos.length})</h2>
+              <div className="grid grid-cols-3 gap-2">
+                {photos.map((ph) => (
+                  <div key={ph.id} className="text-xs">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={`/api/photo/${ph.id}`} alt="" className="aspect-square w-full rounded object-cover" />
+                    <span>{ph.status}{ph.is_main && " · main"}</span>
+                    <form action={adminPhotoReviewAction} className="flex gap-1"><input type="hidden" name="id" value={ph.id} />
+                      {ph.status !== "approved" && <button name="decision" value="approve" className="underline">approve</button>}
+                      {ph.status !== "rejected" && <button name="decision" value="reject" className="underline">reject</button>}
+                      {!ph.is_main && ph.status === "approved" && <button name="decision" value="main" className="underline">main</button>}</form>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
           <section className="rounded-xl bg-white p-4 ring-1 ring-stone-200">
             <h2 className="mb-2 font-semibold">Contact requests for this profile</h2>
             {inquiries.length === 0 ? <p className="text-sm text-stone-500">None yet.</p> : (

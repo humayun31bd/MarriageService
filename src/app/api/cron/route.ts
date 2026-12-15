@@ -1,5 +1,6 @@
 import { recomputeMatches, runDailyBatches } from "@/lib/matching";
 import { one, q } from "@/lib/db";
+import { expirePlans } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,7 @@ export async function POST(req: Request) {
       try { out.pairs = await recomputeMatches(); } finally { await q("select pg_advisory_unlock(424242)"); }
     }
   }
+  out.expired = await expirePlans();
   out.batch = await runDailyBatches();
   return Response.json(out);
 }

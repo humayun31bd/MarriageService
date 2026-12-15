@@ -8,6 +8,9 @@ import { recomputeSoon } from "@/lib/matching";
 import { maskContacts, freeTextUnlocked, openConversation, isBlocked, TEMPLATES, getConversationFor } from "@/lib/chat";
 import { rateLimit, sendSms } from "@/lib/sms";
 import type { FormState } from "./actions";
+import { MANUAL_METHODS, sslEnabled, sslInit } from "@/lib/payments";
+import { destroySession } from "@/lib/auth";
+import { removeFile as rmFile } from "@/lib/photos";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const int = (f: FormData, k: string) => parseInt(str(f, k)) || null;
@@ -217,6 +220,54 @@ export async function reportAction(_: FormState, f: FormData): Promise<FormState
   if (conv) await q("update conversations set state='frozen' where id=$1 and (profile_a=$2 or profile_b=$2)", [conv, p.id]);
   await audit(p.user_id, "report", "profile", target, { conversation: conv });
   return { ok: "Thank you. Our staff will review this. The conversation is paused meanwhile." };
+}
+
+/* ---------------- plans & payments ---------------- */
+export async function placeOrderAction(_: FormState, f: FormData): Promise<FormState> {
+  const p = await me();
+  const pkg = await one<{ id: number; plan: string; duration_days: number; price_bdt: string; media_center_id: number }>(
+    "select id, plan, duration_days, price_bdt, media_center_id from packages where id=$1 and active and price_bdt > 0", [int(f, "package_id")]);
+  if (!pkg) return { error: "Choose a package." };
+  const method = str(f, "method");
+  if (!(await rateLimit(`order:${p.id}`, 10, 3600))) return { error: "Too many attempts. Please try later." };
+  if (method === "sslcommerz") {
+    if (!sslEnabled()) return { error: "Card payment is not available yet. Please use bKash or Nagad." };
+    const o = (await one<{ id: number; amount_bdt: string }>(
+      "insert into orders(media_center_id, profile_id, user_id, package_id, plan, duration_days, amount_bdt, method) values ($1,$2,$3,$4,$5,$6,$7,'sslcommerz') returning id, amount_bdt",
+      [pkg.media_center_id, p.id, p.user_id, pkg.id, pkg.plan, pkg.duration_days, pkg.price_bdt]))!;
+    const u = await one<{ phone: string; email: string | null }>("select phone, email from users where id=$1", [p.user_id]);
+    let url: string;
+    try { url = await sslInit(o, { name: p.full_name, phone: u?.phone ?? "", email: u?.email }); }
+    catch (e) { return { error: (e as Error).message }; }
+    redirect(url);
+  }
+  if (!(method in MANUAL_METHODS)) return { error: "Choose a payment method." };
+  const trx = str(f, "trx_id").toUpperCase().replace(/\s/g, "");
+  const payer = str(f, "payer_phone");
+  if (!/^[A-Z0-9]{8,12}$/.test(trx)) return { error: "Enter the Transaction ID from your payment SMS (8 to 12 letters/numbers)." };
+  if (await one("select 1 from orders where method=$1 and trx_id=$2 and status <> 'rejected'", [method, trx])) return { error: "This Transaction ID was already submitted." };
+  await q("insert into orders(media_center_id, profile_id, user_id, package_id, plan, duration_days, amount_bdt, method, trx_id, payer_phone) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    [pkg.media_center_id, p.id, p.user_id, pkg.id, pkg.plan, pkg.duration_days, pkg.price_bdt, method, trx, payer || null]);
+  await audit(p.user_id, "order_submit", "profile", p.code, { method, trx });
+  revalidatePath("/dashboard/plan");
+  return { ok: "Thank you! We will verify your payment within a few hours and activate your plan." };
+}
+
+/* ---------------- privacy: delete account ---------------- */
+export async function deleteAccountAction(_: FormState, f: FormData): Promise<FormState> {
+  const p = await me();
+  if (str(f, "confirm") !== "DELETE") return { error: "Type DELETE to confirm." };
+  const photos = await q<{ storage_key: string; watermarked_key: string | null }>("select storage_key, watermarked_key from profile_photos where profile_id=$1", [p.id]);
+  for (const ph of photos) { await rmFile(ph.storage_key); await rmFile(ph.watermarked_key); }
+  await q("insert into account_deletions(code, reason) values ($1,$2)", [p.code, str(f, "reason").slice(0, 500) || null]);
+  await audit(p.user_id, "account_delete", "profile", p.code);
+  // orders keep amounts for accounting but lose the link (on delete set null); inquiries are unlinked
+  await q("update inquiries set profile_id=null where profile_id=$1", [p.id]);
+  await q("delete from profiles where id=$1", [p.id]);
+  // user row is kept only as an anonymised tombstone because audit/payment records reference it
+  await q("update users set active=false, name='Deleted member', email=null, phone=null, password_hash='deleted' where id=$1", [p.user_id]);
+  await destroySession();
+  redirect("/?deleted=1");
 }
 
 export async function markReadAction(conversationId: number) {

@@ -26,6 +26,7 @@ export async function MemberNav({ p, active }: { p: { id: number }; active: stri
     ["/dashboard/suggestions", "Suggestions"],
     ["/dashboard/interests", "Interests", pending],
     ["/dashboard/messages", "Messages", unread],
+    ["/dashboard/plan", "Plan & account"],
   ];
   return (
     <nav className="flex flex-wrap gap-1 rounded-xl bg-white p-1.5 text-sm ring-1 ring-rose-100">
