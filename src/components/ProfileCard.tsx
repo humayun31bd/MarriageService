@@ -36,6 +36,7 @@ export function ProfileCard({ p, showPhoto, tr }: { p: ProfileRow; showPhoto: bo
         <Avatar p={p} showPhoto={showPhoto} className="aspect-[4/3] w-full" />
         <span className="absolute left-2 top-2 rounded-full bg-rose-700 px-2 py-0.5 text-xs font-semibold text-white">{num(p.age)} {t("yrs")}</span>
         {p.status === "verified" && <span className="absolute right-2 top-2 rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-semibold text-white">{t("verified")}</span>}
+        {p.is_demo && <span className="absolute bottom-2 right-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">Sample · AI photo</span>}
         {p.featured && <span className="absolute bottom-2 left-2 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-semibold text-amber-950">{t("featured")}</span>}
       </div>
       <div className="flex-1 p-4">

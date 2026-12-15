@@ -52,7 +52,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ code: 
       <div className="mt-4 grid gap-6 lg:grid-cols-[320px_1fr]">
         <aside className="space-y-4">
           <div className="overflow-hidden rounded-xl bg-white ring-1 ring-rose-100">
-            <Avatar p={p} showPhoto={!!s || freePhotos(p)} className="aspect-square w-full" />
+<div className="relative"><Avatar p={p} showPhoto={!!s || freePhotos(p)} className="aspect-square w-full" />{p.is_demo && <span className="absolute bottom-2 right-2 rounded bg-black/60 px-2 py-0.5 text-xs font-medium text-white">Sample profile · AI photo</span>}</div>
             <div className="p-4 text-center">
               <h1 className="text-xl font-bold text-rose-800">{t("id")}: {p.code}</h1>
               <p className="text-sm text-stone-600">{num(p.age)} {t("yrs")} · {num(heightLabel(p.height_cm))} · {opt(p.religion)}</p>

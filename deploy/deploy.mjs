@@ -74,6 +74,18 @@ rm -rf /tmp/mphotos && mkdir /tmp/mphotos && tar -xzf /root/marriagephotos.tgz -
 sudo -u ${U} -H bash -lc 'cd ${APP} && set -a && . ./.env.production && set +a && node scripts/import-photos.mjs /tmp/mphotos ${fl.join(' ')}'
 rm -rf /tmp/mphotos /root/marriagephotos.tgz`);
   },
+  // node deploy/deploy.mjs demophotos <local-folder with male/ and female/>
+  demophotos() {
+    const src = process.argv[3];
+    if (!src || !existsSync(src)) throw new Error('usage: node deploy/deploy.mjs demophotos <folder>');
+    const tgz = path.join(os.tmpdir(), 'marriagedemophotos.tgz');
+    execFileSync('tar', ['-czf', tgz, '-C', path.resolve(src), '.'], { stdio: 'inherit' });
+    scp(tgz, '/root/marriagedemophotos.tgz');
+    ssh(`set -e
+rm -rf /tmp/mdemo && mkdir /tmp/mdemo && tar -xzf /root/marriagedemophotos.tgz -C /tmp/mdemo && chown -R ${U}:${U} /tmp/mdemo
+sudo -u ${U} -H bash -lc 'cd ${APP} && set -a && . ./.env.production && set +a && node scripts/import-demo-photos.mjs /tmp/mdemo'
+rm -rf /tmp/mdemo /root/marriagedemophotos.tgz`);
+  },
   ssl() {
     scp(path.join(ROOT, 'deploy', 'ssl.sh'), '/root/marriage-ssl.sh');
     ssh('bash /root/marriage-ssl.sh');
