@@ -24,7 +24,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
           <div className="rounded-xl bg-white p-10 text-center text-stone-500 ring-1 ring-rose-100">{t("noResults")}</div>
         ) : (
           <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-            {res.rows.map((p) => <ProfileCard key={p.id} p={p} showPhoto={!!s} tr={tr} />)}
+            {res.rows.map((p) => <ProfileCard key={p.id} p={p} showPhoto={!!s || !p.user_id} tr={tr} />)}
           </div>
         )}
         <Pagination page={res.page} pages={res.pages} base="/search" sp={sp} tr={tr} />

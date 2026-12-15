@@ -29,7 +29,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ code: 
   const own = !!s && p?.user_id === s.uid;
   if (!p || (p.status !== "verified" && !staff && !own)) notFound();
   if (!staff && !own) await q("update profiles set views = views + 1 where id=$1", [p.id]);
-  const photos = s ? await q<{ id: number }>("select id from profile_photos where profile_id=$1 and status='approved' order by is_main desc, id", [p.id]) : [];
+  const photos = s || !p.user_id ? await q<{ id: number }>("select id from profile_photos where profile_id=$1 and status='approved' order by is_main desc, id", [p.id]) : [];
   const verified = !!(await one("select 1 from interviews where profile_id=$1 and outcome='approved'", [p.id]));
   const viewer = s && !staff && !own ? await one<{ id: number; gender: string; status: string }>("select id, gender, status from profiles where user_id=$1", [s.uid]) : undefined;
   let reaction: string | null = null;
@@ -51,7 +51,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ code: 
       <div className="mt-4 grid gap-6 lg:grid-cols-[320px_1fr]">
         <aside className="space-y-4">
           <div className="overflow-hidden rounded-xl bg-white ring-1 ring-rose-100">
-            <Avatar p={p} showPhoto={!!s} className="aspect-square w-full" />
+            <Avatar p={p} showPhoto={!!s || !p.user_id} className="aspect-square w-full" />
             <div className="p-4 text-center">
               <h1 className="text-xl font-bold text-rose-800">{t("id")}: {p.code}</h1>
               <p className="text-sm text-stone-600">{num(p.age)} {t("yrs")} · {num(heightLabel(p.height_cm))} · {opt(p.religion)}</p>

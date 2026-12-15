@@ -42,7 +42,7 @@ export default async function DistrictPage({ params, searchParams }: Props) {
         <Link href="/register" className="rounded-md bg-rose-700 px-3 py-1.5 font-medium text-white">{t("registerFree")}</Link>
       </div>
       <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {res.rows.map((p) => <ProfileCard key={p.id} p={p} showPhoto={!!s} tr={tr} />)}
+        {res.rows.map((p) => <ProfileCard key={p.id} p={p} showPhoto={!!s || !p.user_id} tr={tr} />)}
       </div>
       {res.rows.length === 0 && <p className="mt-8 rounded-xl bg-white p-8 text-center text-stone-500 ring-1 ring-rose-100">{t("noResults")}</p>}
       <Pagination page={res.page} pages={res.pages} base={`/marriage-media/${district}`} sp={pageSp} tr={tr} />

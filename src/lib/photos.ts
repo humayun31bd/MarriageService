@@ -49,6 +49,8 @@ export async function readPhoto(key: string) {
 
 /** Who may see a member's photos: owner, staff, and other members according to the owner's visibility choice. */
 export async function canSeePhotos(s: Session | null, owner: { id: number; user_id: number | null; photo_visibility: string; status: string }) {
+  // Unclaimed profiles (entered by staff, no member account) have free public photos, watermarked.
+  if (!owner.user_id && owner.status === "verified") return { ok: true, watermark: !s || s.role === "member" };
   if (!s) return { ok: false, watermark: true };
   if (s.role !== "member") return { ok: true, watermark: false };
   if (owner.user_id === s.uid) return { ok: true, watermark: false };
