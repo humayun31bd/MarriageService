@@ -62,6 +62,18 @@ sudo -u ${U} -H bash -lc 'cd ${APP} && npm ci --no-audit --no-fund && set -a && 
 sudo -u ${U} -H bash -lc 'cd ${APP} && set -a && . ./.env.production && set +a && (pm2 describe ${NAME} >/dev/null 2>&1 && pm2 restart ${NAME} --update-env || pm2 start ecosystem.config.cjs) && pm2 save'
 sleep 3 && curl -fsS http://127.0.0.1:${PORT}/api/health && echo && echo REMOTE_DONE`);
   },
+  // node deploy/deploy.mjs photos <local-folder> [--replace] [--dry]
+  photos() {
+    const [src, ...fl] = process.argv.slice(3);
+    if (!src || !existsSync(src)) throw new Error('usage: node deploy/deploy.mjs photos <local-folder> [--replace] [--dry]');
+    const tgz = path.join(os.tmpdir(), 'marriagephotos.tgz');
+    execFileSync('tar', ['-czf', tgz, '-C', path.resolve(src), '.'], { stdio: 'inherit' });
+    scp(tgz, '/root/marriagephotos.tgz');
+    ssh(`set -e
+rm -rf /tmp/mphotos && mkdir /tmp/mphotos && tar -xzf /root/marriagephotos.tgz -C /tmp/mphotos && chown -R ${U}:${U} /tmp/mphotos
+sudo -u ${U} -H bash -lc 'cd ${APP} && set -a && . ./.env.production && set +a && node scripts/import-photos.mjs /tmp/mphotos ${fl.join(' ')}'
+rm -rf /tmp/mphotos /root/marriagephotos.tgz`);
+  },
   ssl() {
     scp(path.join(ROOT, 'deploy', 'ssl.sh'), '/root/marriage-ssl.sh');
     ssh('bash /root/marriage-ssl.sh');
